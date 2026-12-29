@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-29T11:11:17Z",
+  "checked_at": "2026-12-29T12:18:54Z",
   "services": [
     {
       "id": "pertin",
@@ -11,7 +11,7 @@
       "url": "https://pertin.ktechai.com.br/health",
       "ok": true,
       "code": 200,
-      "ms": 662,
+      "ms": 809,
       "since": "2026-12-29T02:09:16Z"
     },
     {
@@ -24,7 +24,7 @@
       "url": "https://pertin.ktechai.com.br/download/update.json",
       "ok": true,
       "code": 200,
-      "ms": 551,
+      "ms": 664,
       "since": "2026-12-29T02:09:16Z"
     },
     {
@@ -37,7 +37,7 @@
       "url": "https://equipe.ktechai.com.br/login",
       "ok": true,
       "code": 200,
-      "ms": 661,
+      "ms": 821,
       "since": "2026-12-29T02:09:16Z"
     },
     {
@@ -50,7 +50,7 @@
       "url": "https://ktechai.com.br",
       "ok": true,
       "code": 200,
-      "ms": 281,
+      "ms": 274,
       "since": "2026-12-29T02:09:16Z"
     },
     {
@@ -63,7 +63,7 @@
       "url": "https://kai.ktechai.com.br/entrar",
       "ok": true,
       "code": 200,
-      "ms": 662,
+      "ms": 814,
       "since": "2026-12-29T02:09:16Z"
     }
   ]
