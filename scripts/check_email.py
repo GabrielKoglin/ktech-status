@@ -34,6 +34,7 @@ Variáveis: EMAIL_CLIENTES, QEV_API_KEY, NTFY_URL, RESEND_API_KEY, ALERTA_EMAIL,
 import argparse
 import json
 import os
+import re
 import secrets
 import smtplib
 import sys
@@ -130,8 +131,25 @@ def check_mx(domain, suffixes):
 
 # ---------- caixas: SMTP direto ----------
 
+def read_rcpt(code, msg):
+    """Classifica a resposta do RCPT TO: "ok", "sem_caixa", "sem_dominio", "politica" ou "temporario"."""
+    if code in (250, 251):
+        return "ok"
+    if not 500 <= code < 600:
+        return "temporario"
+    text = msg.decode("utf-8", "replace").lower() if isinstance(msg, bytes) else str(msg).lower()
+    if "relay" in text:
+        return "sem_dominio"  # o servidor do MX não hospeda (mais) este domínio
+    enhanced = re.search(r"\b5\.(\d+)\.\d+\b", text)
+    if enhanced:
+        # 5.1.x endereço inexistente, 5.2.x caixa desativada/cheia; o resto (5.7.x...) é bloqueio a quem pergunta.
+        return "sem_caixa" if enhanced.group(1) in ("1", "2") else "politica"
+    gone = ("unknown", "not found", "does not exist", "doesn't exist", "no such", "unavailable", "disabled", "suspended", "invalid")
+    return "sem_caixa" if any(g in text for g in gone) else "politica"
+
+
 def smtp_probe(mx_hosts, helo, mail_from, addresses):
-    """Pergunta ao MX se aceita cada endereço. Devolve ({endereço: (resultado, código)}, erro)."""
+    """Pergunta ao MX se aceita cada endereço. Devolve ({endereço: (classe, código)}, erro)."""
     global port25_closed
     if port25_closed:
         return None, NO_PORT_25
@@ -140,6 +158,7 @@ def smtp_probe(mx_hosts, helo, mail_from, addresses):
         smtp = None
         try:
             smtp = smtplib.SMTP(timeout=SMTP_TIMEOUT, local_hostname=helo)
+            smtp._host = host  # o starttls usa este nome
             try:
                 code, _ = smtp.connect(host, SMTP_PORT)
             except OSError:
@@ -150,36 +169,28 @@ def smtp_probe(mx_hosts, helo, mail_from, addresses):
                 continue
             smtp.ehlo()
             if smtp.has_extn("starttls"):
-                try:
-                    smtp.starttls()
-                    smtp.ehlo()
-                except (smtplib.SMTPException, OSError):
-                    pass
+                smtp.starttls()
+                smtp.ehlo()
             code, _ = smtp.mail(mail_from)
             if code != 250:
                 last_error = f"MX respondeu {code} ao remetente de teste"
                 continue
             out = {}
             for addr in addresses:
-                code, _ = smtp.rcpt(addr)
-                if code in (250, 251):
-                    out[addr] = (OK, code)
-                elif 500 <= code < 600:
-                    out[addr] = (REFUSED, code)
-                else:
-                    out[addr] = (UNKNOWN, code)
+                code, msg = smtp.rcpt(addr)
+                out[addr] = (read_rcpt(code, msg), code)
             try:
                 smtp.rset()
             except (smtplib.SMTPException, OSError):
                 pass
             return out, None
-        except (smtplib.SMTPException, OSError) as e:
+        except Exception as e:  # nada daqui pode derrubar a rodada: vira "indefinido"
             last_error = f"conversa SMTP interrompida: {type(e).__name__}"
         finally:
             if smtp is not None:
                 try:
                     smtp.quit()
-                except (smtplib.SMTPException, OSError):
+                except Exception:
                     pass
     return None, last_error
 
@@ -218,12 +229,20 @@ def api_probe(address, key):
 def check_boxes(addresses, mx_hosts, helo, mail_from):
     """Devolve lista de (endereço, resultado, texto)."""
     domain = addresses[0].split("@", 1)[1]
+    # Controle: um endereço que não existe. Só vale o resultado do domínio se o servidor
+    # recusar o controle por "caixa inexistente"; assim um bloqueio a quem pergunta não vira alarme.
     control = f"vigia-nao-existe-{secrets.token_hex(4)}@{domain}"
     answers, err = smtp_probe(mx_hosts, helo, mail_from, addresses + [control])
     if answers is not None:
-        if answers[control][0] == OK:
+        kind, code = answers[control]
+        if kind == "ok":
             return [(a, UNKNOWN, "o servidor aceita qualquer endereço; não dá para conferir") for a in addresses]
-        return [(a, answers[a][0], f"resposta {answers[a][1]}") for a in addresses]
+        if kind == "sem_dominio":
+            return [(a, REFUSED, f"o servidor do MX não reconhece mais o domínio (resposta {code})") for a in addresses]
+        if kind != "sem_caixa":
+            return [(a, UNKNOWN, f"o servidor recusou a consulta em si (resposta {code} ao controle)") for a in addresses]
+        result = {"ok": OK, "sem_caixa": REFUSED, "sem_dominio": REFUSED}
+        return [(a, result.get(answers[a][0], UNKNOWN), f"resposta {answers[a][1]}") for a in addresses]
     key = os.environ.get("QEV_API_KEY", "").strip()
     if not key:
         return [(a, UNKNOWN, err) for a in addresses]
