@@ -1,0 +1,26 @@
+{
+  "helo": "status.ktechai.com.br",
+  "mail_from": "vigia@status.ktechai.com.br",
+  "provedores": {
+    "titan": ["titan.email"],
+    "cloudflare": ["mx.cloudflare.net"]
+  },
+  "grupos": [
+    {
+      "id": "email-ktech",
+      "nome": "E-mail KTech",
+      "dominios": [
+        {
+          "dominio": "ktechai.com.br",
+          "provedor": "titan",
+          "caixas": ["contato", "suporte", "privacidade", "notin", "financeiro", "vendas", "marketing", "comercial"]
+        },
+        {
+          "dominio": "notin.com.br",
+          "provedor": "cloudflare",
+          "caixas": ["contato"]
+        }
+      ]
+    }
+  ]
+}

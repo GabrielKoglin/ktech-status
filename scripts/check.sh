@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Testa cada serviço de services.json com curl e atualiza data/status.json e data/history.json.
+# Testa cada serviço de services.json com curl, roda o vigia de e-mail (scripts/check_email.py)
+# e atualiza data/status.json e data/history.json.
 # Uso: bash scripts/check.sh   (rodar na raiz do repositório)
-# Variáveis opcionais: PYTHON (interpretador), TIMEOUT (segundos por tentativa), RETRY_WAIT.
+# Variáveis opcionais: PYTHON (interpretador), TIMEOUT (segundos por tentativa), RETRY_WAIT,
+# EMAIL_FORCAR (testa as caixas de e-mail mesmo fora da hora).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -21,10 +23,11 @@ fi
 results="$(mktemp)"
 trap 'rm -f "$results"' EXIT
 
-# Lista "id<TAB>url" de cada serviço.
+# Lista "id<TAB>url" de cada serviço (os de e-mail não têm URL: são do check_email.py).
 "$PY" -c 'import json,sys
 for s in json.load(open(sys.argv[1], encoding="utf-8")):
-    print(s["id"] + "\t" + s["url"])' services.json | tr -d '\r' |
+    if s.get("url"):
+        print(s["id"] + "\t" + s["url"])' services.json | tr -d '\r' |
 while IFS=$'\t' read -r id url; do
   code=000
   ms=0
@@ -42,5 +45,8 @@ while IFS=$'\t' read -r id url; do
   printf '%s\t%s\t%s\n' "$id" "$code" "$ms" >> "$results"
   echo "$id: HTTP $code (${ms} ms)"
 done
+
+# Vigia de e-mail: se ele falhar, a checagem dos sites segue e o estado do e-mail fica como estava.
+"$PY" scripts/check_email.py --resultados "$results" ${EMAIL_FORCAR:+--forcar} || echo "O vigia de e-mail falhou nesta rodada."
 
 "$PY" scripts/update_data.py "$results"

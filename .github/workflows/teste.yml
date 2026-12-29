@@ -1,0 +1,27 @@
+name: Teste
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  teste:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Conferir os scripts
+        run: |
+          python3 -m py_compile scripts/check_email.py scripts/update_data.py
+          bash -n scripts/check.sh
+          python3 -c 'import json; [json.load(open(f, encoding="utf-8")) for f in ("services.json", "email.json")]'
+
+      # Só mostra: não grava estado, não avisa. Os clientes aparecem sem nome (o log é público).
+      - name: Vigia de e-mail (só mostra)
+        env:
+          EMAIL_CLIENTES: ${{ secrets.EMAIL_CLIENTES }}
+        run: python3 scripts/check_email.py --mostrar

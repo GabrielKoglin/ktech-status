@@ -1,6 +1,7 @@
 """Atualiza data/status.json e data/history.json com o resultado de uma rodada de checagem.
 
 Entrada: arquivo TSV com "id<TAB>http_code<TAB>ms" por serviço (gerado por check.sh).
+Os serviços com "kind": "email" não têm URL: a linha deles vem de check_email.py (200 = no ar).
 
 O histórico guarda, por serviço e por dia (UTC), os segundos em que o serviço esteve no ar e
 fora do ar: [segundos_no_ar, segundos_fora]. O intervalo entre a checagem anterior gravada e a
@@ -82,9 +83,15 @@ def main():
                 add_interval(history.setdefault(sid, {}), prev_time, now, s["ok"])
 
     # 2) Novo status.
-    changed = not prev or set(prev_services) != {s["id"] for s in services}
+    changed = not prev
     new_services = []
     for s in services:
+        if s.get("kind") == "email" and s["id"] not in results:
+            # O vigia de e-mail não trouxe este grupo (falhou ou não está configurado):
+            # mantém o que já havia; sem histórico, o serviço não aparece.
+            if s["id"] in prev_services:
+                new_services.append(prev_services[s["id"]])
+            continue
         code, ms = results.get(s["id"], ("000", 0))
         ok = code == "200"
         old = prev_services.get(s["id"])
@@ -96,12 +103,15 @@ def main():
         new_services.append({
             "id": s["id"],
             "name": s["name"],
-            "url": s["url"],
+            "url": s.get("url", ""),
             "ok": ok,
             "code": int(code) if code.isdigit() else 0,
             "ms": ms,
             "since": since,
         })
+
+    if set(prev_services) != {s["id"] for s in new_services}:
+        changed = True
 
     # 3) Corta o histórico em 90 dias e remove serviços que saíram da lista.
     cutoff = (now - timedelta(days=KEEP_DAYS - 1)).strftime("%Y-%m-%d")
