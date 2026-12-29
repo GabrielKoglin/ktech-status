@@ -23,5 +23,15 @@
     "id": "kai",
     "name": { "pt": "Kai", "en": "Kai", "es": "Kai" },
     "url": "https://kai.ktechai.com.br/entrar"
+  },
+  {
+    "id": "email-ktech",
+    "kind": "email",
+    "name": { "pt": "E-mail KTech", "en": "KTech email", "es": "Correo de KTech" }
+  },
+  {
+    "id": "email-clientes",
+    "kind": "email",
+    "name": { "pt": "E-mail dos clientes", "en": "Customer email", "es": "Correo de los clientes" }
   }
 ]
