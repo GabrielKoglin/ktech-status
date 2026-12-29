@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      email:
+        description: "Testar as caixas de e-mail agora, mesmo fora da hora"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -25,6 +30,8 @@ jobs:
         id: check
         env:
           EMAIL_CLIENTES: ${{ secrets.EMAIL_CLIENTES }}
+          QEV_API_KEY: ${{ secrets.QEV_API_KEY }}
+          EMAIL_FORCAR: ${{ inputs.email && '1' || '' }}
           NTFY_URL: ${{ secrets.NTFY_URL }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           ALERTA_EMAIL: ${{ secrets.ALERTA_EMAIL }}
