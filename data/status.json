@@ -1,0 +1,70 @@
+{
+  "checked_at": "2026-12-29T02:09:16Z",
+  "services": [
+    {
+      "id": "pertin",
+      "name": {
+        "pt": "Pertin (acesso remoto)",
+        "en": "Pertin (remote access)",
+        "es": "Pertin (acceso remoto)"
+      },
+      "url": "https://pertin.ktechai.com.br/health",
+      "ok": true,
+      "code": 200,
+      "ms": 284,
+      "since": "2026-12-29T02:09:16Z"
+    },
+    {
+      "id": "pertin-update",
+      "name": {
+        "pt": "Atualizações do Pertin",
+        "en": "Pertin updates",
+        "es": "Actualizaciones de Pertin"
+      },
+      "url": "https://pertin.ktechai.com.br/download/update.json",
+      "ok": true,
+      "code": 200,
+      "ms": 326,
+      "since": "2026-12-29T02:09:16Z"
+    },
+    {
+      "id": "pertin-equipe",
+      "name": {
+        "pt": "Pertin Equipe",
+        "en": "Pertin Equipe",
+        "es": "Pertin Equipe"
+      },
+      "url": "https://equipe.ktechai.com.br/login",
+      "ok": true,
+      "code": 200,
+      "ms": 387,
+      "since": "2026-12-29T02:09:16Z"
+    },
+    {
+      "id": "site",
+      "name": {
+        "pt": "Site KTech AI",
+        "en": "KTech AI website",
+        "es": "Sitio de KTech AI"
+      },
+      "url": "https://ktechai.com.br",
+      "ok": true,
+      "code": 200,
+      "ms": 477,
+      "since": "2026-12-29T02:09:16Z"
+    },
+    {
+      "id": "kai",
+      "name": {
+        "pt": "Kai",
+        "en": "Kai",
+        "es": "Kai"
+      },
+      "url": "https://kai.ktechai.com.br/entrar",
+      "ok": true,
+      "code": 200,
+      "ms": 348,
+      "since": "2026-12-29T02:09:16Z"
+    }
+  ]
+}

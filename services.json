@@ -1,0 +1,27 @@
+[
+  {
+    "id": "pertin",
+    "name": { "pt": "Pertin (acesso remoto)", "en": "Pertin (remote access)", "es": "Pertin (acceso remoto)" },
+    "url": "https://pertin.ktechai.com.br/health"
+  },
+  {
+    "id": "pertin-update",
+    "name": { "pt": "Atualizações do Pertin", "en": "Pertin updates", "es": "Actualizaciones de Pertin" },
+    "url": "https://pertin.ktechai.com.br/download/update.json"
+  },
+  {
+    "id": "pertin-equipe",
+    "name": { "pt": "Pertin Equipe", "en": "Pertin Equipe", "es": "Pertin Equipe" },
+    "url": "https://equipe.ktechai.com.br/login"
+  },
+  {
+    "id": "site",
+    "name": { "pt": "Site KTech AI", "en": "KTech AI website", "es": "Sitio de KTech AI" },
+    "url": "https://ktechai.com.br"
+  },
+  {
+    "id": "kai",
+    "name": { "pt": "Kai", "en": "Kai", "es": "Kai" },
+    "url": "https://kai.ktechai.com.br/entrar"
+  }
+]

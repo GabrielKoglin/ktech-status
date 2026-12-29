@@ -1,0 +1,73 @@
+name: Checagem
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# Uma rodada por vez: duas ao mesmo tempo disputariam o commit de data/.
+concurrency:
+  group: status
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Testar os serviços
+        id: check
+        run: bash scripts/check.sh
+
+      - name: Gravar o resultado (só se mudou algo ou passou 1 hora)
+        env:
+          CHANGED: ${{ steps.check.outputs.changed }}
+        run: |
+          # Clone raso: o último commit visível é o HEAD, que quase sempre é o de dados.
+          last=$(git log -1 --format=%ct 2>/dev/null || true)
+          age=$(( $(date +%s) - ${last:-0} ))
+          # 55 min e não 60: o cron atrasa e a rodada "da hora" não pode escapar.
+          if [ "$CHANGED" != "true" ] && [ "$age" -lt 3300 ]; then
+            echo "Nada relevante mudou e o último registro tem ${age}s: sem commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/status.json data/history.json
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -q -m "dados: checagem de $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push || { git pull --rebase -q && git push; }
+
+      - name: Montar o site
+        run: |
+          mkdir -p _site/data
+          cp -r site/. _site/
+          cp data/status.json data/history.json _site/data/
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
