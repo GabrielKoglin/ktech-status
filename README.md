@@ -51,12 +51,15 @@ aparece na página, no `data/` nem no log). Nenhuma das checagens manda e-mail.
 - **Caixas:** pergunta ao servidor de e-mail se ele aceita cada destinatário (conversa SMTP até o
   `RCPT TO`, sem `DATA`). Aceita = existe; recusa (5xx) = apagada ou suspensa, confirmada numa
   segunda tentativa.
-  - Direto na porta 25, uma vez por hora, de onde a porta 25 sai.
-  - **Os runners do GitHub fecham a saída na porta 25** (testado em 29/12/2026; o PC, o servidor
-    koglin e a VPS da Hostinger também). Por isso, no Actions, a pergunta é feita pela API do
-    QuickEmailVerification (segredo `QEV_API_KEY`), a cada 3 horas por causa da cota grátis; a
-    cada 30 minutos enquanto houver falha. Sem a chave, as caixas ficam "indefinido": só o MX é
-    vigiado, e depois de 3 rodadas o vigia avisa que não está enxergando.
+  - Direto na porta 25, uma vez por hora. Funciona no runner do GitHub para o `notin.com.br`
+    (Cloudflare), quando o runner da vez consegue sair pela porta 25.
+  - **Para o Titan o teste direto não funciona no runner** (testado em 29/12/2026): ou a porta 25
+    não sai, ou o Titan recusa a consulta porque o runner não tem DNS reverso (`550 5.7.25
+    Cannot find your hostname`). O PC, o servidor koglin e a VPS da Hostinger não saem pela
+    porta 25. Por isso, no Actions, a pergunta é feita pela API do QuickEmailVerification
+    (segredo `QEV_API_KEY`), a cada 3 horas por causa da cota grátis; a cada 30 minutos enquanto
+    houver falha. **Sem a chave, as caixas do Titan ficam "indefinido": só o MX é vigiado**, e
+    depois de 3 rodadas o vigia avisa que não está enxergando.
 - Resposta indefinida nunca derruba o serviço (não gera falso alarme).
 - **Aviso** quando um grupo cai ou volta: ntfy (`NTFY_URL`) e e-mail pelo Resend
   (`RESEND_API_KEY` + `ALERTA_EMAIL`), que não dependem das caixas vigiadas.
