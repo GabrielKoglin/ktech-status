@@ -40,6 +40,42 @@ Acrescente um item em `services.json`:
 Para testar localmente: `bash scripts/check.sh` (precisa de `curl` e Python 3) e depois
 `python -m http.server` dentro de uma pasta com `site/` + `data/` copiados.
 
+## Vigia de e-mail
+
+`scripts/check_email.py` roda dentro do `check.sh` e alimenta dois serviços da página:
+**E-mail KTech** e **E-mail dos clientes** (agregado: nenhum domínio ou endereço de cliente
+aparece na página, no `data/` nem no log). Nenhuma das checagens manda e-mail.
+
+- **MX, a cada rodada:** o MX de cada domínio precisa apontar para o provedor esperado
+  (`provedores` em `email.json`). MX ausente ou trocado derruba o serviço na hora.
+- **Caixas:** pergunta ao servidor de e-mail se ele aceita cada destinatário (conversa SMTP até o
+  `RCPT TO`, sem `DATA`). Aceita = existe; recusa (5xx) = apagada ou suspensa, confirmada numa
+  segunda tentativa.
+  - Direto na porta 25, uma vez por hora, de onde a porta 25 sai.
+  - **Os runners do GitHub fecham a saída na porta 25** (testado em 29/12/2026; o PC, o servidor
+    koglin e a VPS da Hostinger também). Por isso, no Actions, a pergunta é feita pela API do
+    QuickEmailVerification (segredo `QEV_API_KEY`), a cada 3 horas por causa da cota grátis; a
+    cada 30 minutos enquanto houver falha. Sem a chave, as caixas ficam "indefinido": só o MX é
+    vigiado, e depois de 3 rodadas o vigia avisa que não está enxergando.
+- Resposta indefinida nunca derruba o serviço (não gera falso alarme).
+- **Aviso** quando um grupo cai ou volta: ntfy (`NTFY_URL`) e e-mail pelo Resend
+  (`RESEND_API_KEY` + `ALERTA_EMAIL`), que não dependem das caixas vigiadas.
+
+Segredos do repositório (Settings > Secrets and variables > Actions):
+
+| Segredo | Conteúdo |
+|---|---|
+| `EMAIL_CLIENTES` | lista JSON de clientes, no formato de `dominios` do `email.json`: `[{"dominio":"exemplo.com.br","provedor":"titan","caixas":["contato"]}]` (sem `caixas`, confere só o MX) |
+| `QEV_API_KEY` | chave da API do QuickEmailVerification |
+| `NTFY_URL` | endereço completo do tópico do ntfy (`https://ntfy.sh/<tópico>`) |
+| `RESEND_API_KEY` | chave do Resend com permissão só de envio |
+| `ALERTA_EMAIL` | endereço que recebe o aviso (fora do domínio vigiado) |
+
+Para ver o resultado por caixa sem gravar nem avisar: `python scripts/check_email.py --mostrar`
+(`--nomes` mostra também os clientes; só no PC). O workflow `Teste` faz isso em todo PR.
+Caixa nova da KTech: acrescente em `email.json`. O que fazer quando o aviso chegar: runbook no
+cofre, `aprendizados/email-titan-runbook.md`.
+
 ## Passos que faltam (uma vez)
 
 1. Criar o repositório **público** `GabrielKoglin/ktech-status` e enviar este conteúdo.
