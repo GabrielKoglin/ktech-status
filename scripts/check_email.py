@@ -1,43 +1,37 @@
 """Vigia de e-mail: confere se os domínios ainda recebem e-mail e se cada caixa conhecida existe.
 
-Duas checagens, nenhuma manda e-mail:
-
 1. MX (a cada rodada): o MX de cada domínio precisa apontar para o provedor esperado.
    Consulta por DNS sobre HTTPS (Cloudflare, com o Google de reserva).
-2. Caixa: pergunta ao servidor de e-mail se ele aceita o destinatário, sem entregar nada.
-   a) Direto: conversa SMTP com o MX até o RCPT TO e encerra, sem DATA. 250 = a caixa existe;
-      5xx = recusada (apagada/suspensa). Um endereço que não existe é testado junto, como
-      controle: se o servidor aceitar até ele, o resultado do domínio fica "indefinido".
-      Uma vez por hora; a cada rodada enquanto houver falha.
-   b) Pelo verificador: nos runners do GitHub a porta 25 ora sai, ora não, e quando sai o Titan
-      recusa a consulta porque o runner não tem DNS reverso (550 5.7.25). Quando o teste direto
-      não dá resposta e existe a chave QEV_API_KEY, a mesma pergunta é feita pela API do
-      QuickEmailVerification, que faz o RCPT TO a partir dos servidores deles.
-      A cada 3 horas (cota grátis diária); a cada 30 minutos enquanto houver falha.
+2. Caixas (uma vez por dia; a cada 3 horas enquanto houver falha; na hora com --forcar):
+   manda pelo Resend um e-mail curto de teste para cada caixa e, alguns minutos depois, pergunta
+   à API do Resend o que aconteceu com cada envio. Entregue = a caixa existe; devolvido
+   (bounced) = a caixa sumiu.
+
+   Por que um e-mail de verdade: perguntar direto ao servidor (SMTP até o RCPT TO) não funciona
+   a partir do GitHub. A porta 25 ora não sai, e quando sai o Titan recusa quem não tem DNS
+   reverso (550 5.7.25). Testado em 29/12/2026.
 
 Resultado por grupo ("email-ktech", "email-clientes"):
-  - fora do ar: MX errado/ausente ou alguma caixa recusada (confirmada numa segunda tentativa);
+  - fora do ar: MX errado/ausente ou alguma caixa devolveu o teste;
   - no ar: tudo conferido;
-  - indefinido (porta 25 fechada e sem verificador, 4xx, DNS fora): mantém o estado anterior e
-    conta a rodada como "cega"; na terceira seguida avisa que o vigia não está enxergando.
+  - indefinido (sem chave, entrega ainda sem confirmação, DNS fora): mantém o estado anterior e
+    conta o teste como "cego"; no terceiro seguido avisa que o vigia não está enxergando.
 
 Os domínios e caixas da KTech ficam em email.json. Os de clientes vêm do segredo EMAIL_CLIENTES
 (mesmo formato da lista "dominios") e nunca aparecem na tela, no data/email.json nem na página.
 
 Uso:
   python scripts/check_email.py --resultados <tsv>   # rodada normal (chamada pelo check.sh)
-  python scripts/check_email.py --mostrar            # só mostra; não grava nem avisa
-  opções: --forcar (testa as caixas mesmo fora da hora), --nomes (mostra os nomes dos clientes)
+  python scripts/check_email.py --mostrar            # só mostra o MX; não grava, não avisa, não envia
+  opções: --forcar (testa as caixas agora), --nomes (mostra os nomes dos clientes; só no PC)
 
-Variáveis: EMAIL_CLIENTES, QEV_API_KEY, NTFY_URL, RESEND_API_KEY, ALERTA_EMAIL, ALERTA_REMETENTE.
+Variáveis: EMAIL_CLIENTES, RESEND_API_KEY (acesso total: precisa ler os envios), NTFY_URL,
+ALERTA_EMAIL, ALERTA_REMETENTE.
 """
 
 import argparse
 import json
 import os
-import re
-import secrets
-import smtplib
 import sys
 import time
 import urllib.error
@@ -50,24 +44,28 @@ CONFIG_FILE = os.path.join(ROOT, "email.json")
 STATE_FILE = os.path.join(ROOT, "data", "email.json")
 
 UA = "ktech-status/1.0 (+https://status.ktechai.com.br)"
-# Intervalo do teste das caixas, por modo: (normal, enquanto houver falha). 55 e não 60: o cron atrasa.
-EVERY = {
-    "smtp": (timedelta(minutes=55), timedelta(0)),
-    "api": (timedelta(minutes=175), timedelta(minutes=25)),
-}
-SMTP_TIMEOUT = 10
-SMTP_PORT = 25
-RETRY_WAIT = 20
+RESEND_URL = "https://api.resend.com/emails"
+SENDER = "Vigia KTech AI <nao-responda@ktechai.com.br>"
+SUBJECT = "[vigia-ktech] teste diario de recebimento"
+BODY = (
+    "Teste automático de recebimento da KTech AI.\n\n"
+    "Esta mensagem só confere, uma vez por dia, que esta caixa de e-mail continua recebendo.\n"
+    "Não precisa responder nem guardar: pode apagar.\n"
+)
+# Teste das caixas: uma vez por dia (23h30 e não 24h: o cron atrasa); a cada 3 h enquanto houver falha.
+EVERY_NORMAL = timedelta(hours=23, minutes=30)
+EVERY_FAILING = timedelta(hours=3)
+API_PAUSE = 0.6        # o Resend aceita 2 chamadas por segundo
+FIRST_WAIT = 60        # espera antes da primeira consulta
+POLL_WAIT = 30
+POLL_LIMIT = 270       # desiste de esperar a entrega depois disto
 BLIND_ALERT = 3
 CLIENT_GROUP = "email-clientes"
-QEV_URL = "https://api.quickemailverification.com/v1/verify"
+NEEDS_FULL_KEY = "a chave do Resend não permite consultar envios (precisa ser de acesso total)"
 
 OK, REFUSED, UNKNOWN = "aceita", "recusa", "indefinido"
-NO_PORT_25 = "sem saída pela porta 25"
-
-# Vira True na primeira conexão que não sai: daí em diante a rodada não tenta mais o SMTP direto.
-port25_closed = False
-used_api = False
+DELIVERED = ("delivered", "opened", "clicked", "complained")
+BOUNCED = ("bounced", "suppressed")
 
 
 def iso(dt):
@@ -130,134 +128,78 @@ def check_mx(domain, suffixes):
     return OK, "MX certo", hosts
 
 
-# ---------- caixas: SMTP direto ----------
+# ---------- Resend ----------
 
-def read_rcpt(code, msg):
-    """Classifica a resposta do RCPT TO: "ok", "sem_caixa", "sem_dominio", "politica" ou "temporario"."""
-    if code in (250, 251):
-        return "ok"
-    if not 500 <= code < 600:
-        return "temporario"
-    text = msg.decode("utf-8", "replace").lower() if isinstance(msg, bytes) else str(msg).lower()
-    if "relay" in text:
-        return "sem_dominio"  # o servidor do MX não hospeda (mais) este domínio
-    enhanced = re.search(r"\b5\.(\d+)\.\d+\b", text)
-    if enhanced:
-        # 5.1.x endereço inexistente, 5.2.x caixa desativada/cheia; o resto (5.7.x...) é bloqueio a quem pergunta.
-        return "sem_caixa" if enhanced.group(1) in ("1", "2") else "politica"
-    gone = ("unknown", "not found", "does not exist", "doesn't exist", "no such", "unavailable", "disabled", "suspended", "invalid")
-    return "sem_caixa" if any(g in text for g in gone) else "politica"
-
-
-def reply_text(code, msg, addr):
-    """Resposta do servidor para mostrar no log, sem o endereço nem o domínio consultado."""
-    text = msg.decode("utf-8", "replace") if isinstance(msg, bytes) else str(msg)
-    text = re.sub(r"<[^>]*>", "<...>", " ".join(text.split()))
-    for part in (addr, addr.split("@", 1)[1]):
-        text = re.sub(re.escape(part), "...", text, flags=re.IGNORECASE)
-    return f"{code} {text[:90]}".strip()
-
-
-def smtp_probe(mx_hosts, helo, mail_from, addresses):
-    """Pergunta ao MX se aceita cada endereço. Devolve ({endereço: (classe, resposta)}, erro)."""
-    global port25_closed
-    if port25_closed:
-        return None, NO_PORT_25
-    last_error = "sem servidor MX"
-    for host in mx_hosts:
-        smtp = None
-        try:
-            smtp = smtplib.SMTP(timeout=SMTP_TIMEOUT, local_hostname=helo)
-            smtp._host = host  # o starttls usa este nome
-            try:
-                code, _ = smtp.connect(host, SMTP_PORT)
-            except OSError:
-                port25_closed = True
-                return None, NO_PORT_25
-            if code != 220:
-                last_error = f"MX respondeu {code} na conexão"
-                continue
-            smtp.ehlo()
-            if smtp.has_extn("starttls"):
-                smtp.starttls()
-                smtp.ehlo()
-            code, _ = smtp.mail(mail_from)
-            if code != 250:
-                last_error = f"MX respondeu {code} ao remetente de teste"
-                continue
-            out = {}
-            for addr in addresses:
-                code, msg = smtp.rcpt(addr)
-                out[addr] = (read_rcpt(code, msg), reply_text(code, msg, addr))
-            try:
-                smtp.rset()
-            except (smtplib.SMTPException, OSError):
-                pass
-            return out, None
-        except Exception as e:  # nada daqui pode derrubar a rodada: vira "indefinido"
-            last_error = f"conversa SMTP interrompida: {type(e).__name__}"
-        finally:
-            if smtp is not None:
-                try:
-                    smtp.quit()
-                except Exception:
-                    pass
-    return None, last_error
-
-
-# ---------- caixas: verificador (quando a porta 25 não sai) ----------
-
-def read_api_answer(data):
-    """Traduz a resposta do QuickEmailVerification em (resultado, texto)."""
-    if str(data.get("success")).lower() != "true":
-        return UNKNOWN, "verificador não respondeu a consulta"
-    reason = str(data.get("reason", ""))
-    if str(data.get("accept_all")).lower() == "true":
-        return UNKNOWN, "o servidor aceita qualquer endereço; não dá para conferir"
-    if data.get("result") == "valid":
-        return OK, "verificador: aceita"
-    if data.get("result") == "invalid" and reason in ("rejected_email", "invalid_domain", "no_mx_record"):
-        return REFUSED, f"verificador: {reason}"
-    return UNKNOWN, f"verificador: {data.get('result', 'sem resultado')} ({reason or 'sem motivo'})"
-
-
-def api_probe(address, key):
-    global used_api
-    used_api = True
-    url = QEV_URL + "?" + urllib.parse.urlencode({"email": address, "apikey": key})
+def resend(method, url, key, payload=None):
+    """Chamada à API do Resend. Devolve (dados, erro); o erro nunca leva a chave nem o endereço."""
+    time.sleep(API_PAUSE)
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": UA},
+        method=method,
+    )
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=40) as r:
-            return read_api_answer(json.load(r))
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.load(r), None
     except urllib.error.HTTPError as e:
-        # Nunca mostrar a URL: ela leva a chave.
-        return UNKNOWN, f"verificador respondeu HTTP {e.code}"
+        if e.code in (401, 403) and method == "GET":
+            return None, NEEDS_FULL_KEY
+        return None, f"Resend respondeu HTTP {e.code}"
     except (urllib.error.URLError, OSError, ValueError) as e:
-        return UNKNOWN, f"verificador fora: {type(e).__name__}"
+        return None, f"Resend fora: {type(e).__name__}"
 
 
-def check_boxes(addresses, mx_hosts, helo, mail_from):
-    """Devolve lista de (endereço, resultado, texto)."""
-    domain = addresses[0].split("@", 1)[1]
-    # Controle: um endereço que não existe. Só vale o resultado do domínio se o servidor
-    # recusar o controle por "caixa inexistente"; assim um bloqueio a quem pergunta não vira alarme.
-    control = f"vigia-nao-existe-{secrets.token_hex(4)}@{domain}"
-    answers, err = smtp_probe(mx_hosts, helo, mail_from, addresses + [control])
-    if answers is not None:
-        kind, reply = answers[control]
-        if kind == "ok":
-            return [(a, UNKNOWN, "o servidor aceita qualquer endereço; não dá para conferir") for a in addresses]
-        if kind == "sem_dominio":
-            return [(a, REFUSED, f"o servidor do MX não reconhece mais o domínio: {reply}") for a in addresses]
-        if kind == "sem_caixa":
-            result = {"ok": OK, "sem_caixa": REFUSED, "sem_dominio": REFUSED}
-            return [(a, result.get(answers[a][0], UNKNOWN), answers[a][1]) for a in addresses]
-        # O servidor recusou quem pergunta (o Titan exige DNS reverso, que o runner não tem).
-        err = f"o servidor recusou a consulta em si; controle: {reply}"
-    key = os.environ.get("QEV_API_KEY", "").strip()
-    if not key:
-        return [(a, UNKNOWN, err) for a in addresses]
-    return [(a, *api_probe(a, key)) for a in addresses]
+def read_event(event):
+    """Traduz o último evento de um envio em (resultado, texto)."""
+    if event in DELIVERED:
+        return OK, "entregue"
+    if event == "bounced":
+        return REFUSED, "devolvido"
+    if event == "suppressed":
+        return REFUSED, "o Resend não envia mais para ela porque já devolveu antes"
+    # "failed" é problema do nosso lado do envio (cota, domínio), não da caixa.
+    return UNKNOWN, f"sem confirmação de entrega (situação: {event or 'desconhecida'})"
+
+
+def test_boxes(addresses, key):
+    """Manda o teste para cada caixa e espera o desfecho. Devolve {endereço: (resultado, texto)}."""
+    out = {}
+    pending = {}
+    for addr in addresses:
+        data, err = resend("POST", RESEND_URL, key, {
+            "from": os.environ.get("ALERTA_REMETENTE", "").strip() or SENDER,
+            "to": [addr],
+            "subject": SUBJECT,
+            "text": BODY,
+            # Para as respostas automáticas das caixas ignorarem o teste, e para filtrar.
+            "headers": {
+                "X-Vigia-KTech": "teste-diario",
+                "Auto-Submitted": "auto-generated",
+                "Precedence": "bulk",
+                "X-Auto-Response-Suppress": "All",
+            },
+            "tags": [{"name": "categoria", "value": "vigia"}],
+        })
+        if data and data.get("id"):
+            pending[addr] = data["id"]
+        else:
+            out[addr] = (UNKNOWN, "o teste não saiu: " + (err or "o Resend não devolveu o envio"))
+
+    waited = 0
+    while pending and waited < POLL_LIMIT:
+        pause = FIRST_WAIT if waited == 0 else POLL_WAIT
+        time.sleep(pause)
+        waited += pause
+        for addr, email_id in list(pending.items()):
+            data, err = resend("GET", f"{RESEND_URL}/{urllib.parse.quote(str(email_id))}", key)
+            if err == NEEDS_FULL_KEY:
+                out.update({a: (UNKNOWN, err) for a in pending})
+                return out
+            out[addr] = (UNKNOWN, err) if err else read_event(data.get("last_event"))
+            if out[addr][0] != UNKNOWN:
+                del pending[addr]
+    return out
 
 
 # ---------- avisos ----------
@@ -296,7 +238,7 @@ def notify(title, message, bad):
         sender = os.environ.get("ALERTA_REMETENTE", "").strip() or "Status KTech AI <nao-responda@ktechai.com.br>"
         try:
             post_json(
-                "https://api.resend.com/emails",
+                RESEND_URL,
                 {"from": sender, "to": [to], "subject": title, "text": message},
                 {"Authorization": "Bearer " + key},
             )
@@ -328,7 +270,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--resultados", help="arquivo TSV do check.sh, onde entra uma linha por grupo")
     ap.add_argument("--mostrar", action="store_true", help="só mostra; não grava estado nem avisa")
-    ap.add_argument("--forcar", action="store_true", help="testa as caixas mesmo fora da hora")
+    ap.add_argument("--forcar", action="store_true", help="testa as caixas agora (manda o e-mail de teste)")
     ap.add_argument("--nomes", action="store_true", help="mostra domínios e caixas de clientes na tela")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
@@ -343,17 +285,40 @@ def main():
     groups = load_groups(config)
     state = load_json(STATE_FILE, {})
     prev_groups = state.get("grupos", {})
+    key = os.environ.get("RESEND_API_KEY", "").strip()
 
     boxes_at = state.get("caixas_em")
-    normal, failing = EVERY.get(state.get("modo"), EVERY["smtp"])
     age = now - parse_iso(boxes_at) if boxes_at else None
-    boxes_due = (
-        args.forcar or args.mostrar or age is None
-        or age >= normal
-        or (age >= failing and any(not g.get("ok", True) for g in prev_groups.values()))
-        or any(g["id"] not in prev_groups for g in groups)
-    )
+    if args.mostrar:
+        boxes_due = args.forcar
+    else:
+        boxes_due = (
+            args.forcar or age is None or age >= EVERY_NORMAL
+            or (age >= EVERY_FAILING and any(not g.get("ok", True) for g in prev_groups.values()))
+            or any(g["id"] not in prev_groups for g in groups)
+        )
 
+    # 1) MX de todos os domínios.
+    mx = {}       # (grupo, domínio) -> (resultado, texto, servidores)
+    to_test = []  # caixas dos domínios com o MX certo
+    for group in groups:
+        for d in group["dominios"]:
+            domain = d["dominio"].strip().lower()
+            res = check_mx(domain, config["provedores"][d["provedor"]])
+            mx[(group["id"], domain)] = res
+            if res[0] == OK:
+                to_test += [f"{b}@{domain}" for b in d.get("caixas") or []]
+
+    # 2) Caixas, quando é hora.
+    boxes = {}
+    if boxes_due and to_test:
+        if key:
+            print(f"Testando {len(to_test)} caixa(s) com um e-mail de teste; a confirmação leva alguns minutos.")
+            boxes = test_boxes(to_test, key)
+        else:
+            boxes = {a: (UNKNOWN, "sem RESEND_API_KEY: caixa não testada") for a in to_test}
+
+    # 3) Situação de cada grupo.
     new_groups = {}
     alerts = []
     for group in groups:
@@ -370,8 +335,7 @@ def main():
         for i, d in enumerate(group["dominios"], 1):
             domain = d["dominio"].strip().lower()
             shown = domain if (not private or args.nomes) else f"cliente {i}"
-            suffixes = config["provedores"][d["provedor"]]
-            res, text, hosts = check_mx(domain, suffixes)
+            res, text, hosts = mx[(gid, domain)]
             print(f"  {shown}: {text}" + (f" ({', '.join(hosts)})" if hosts and not private else ""))
             if res == REFUSED:
                 mx_failures.append(f"{domain}: {text}" + (f" ({', '.join(hosts)})" if hosts else ""))
@@ -379,27 +343,21 @@ def main():
             if res == UNKNOWN:
                 mx_blind.append(f"{domain}: {text}")
                 continue
-            addresses = [f"{b}@{domain}" for b in d.get("caixas") or []]
-            if not addresses or not boxes_due:
-                continue
-            results = check_boxes(addresses, hosts, config["helo"], config["mail_from"])
-            refused = [a for a, r, _ in results if r == REFUSED]
-            if refused:
-                # Segunda tentativa, só das recusadas, antes de dar a caixa como perdida.
-                time.sleep(RETRY_WAIT)
-                again = {a: (r, why) for a, r, why in check_boxes(refused, hosts, config["helo"], config["mail_from"])}
-                results = [(a, *again[a]) if a in again else (a, r, why) for a, r, why in results]
-            for j, (addr, r, why) in enumerate(results, 1):
+            for j, b in enumerate(d.get("caixas") or [], 1):
+                addr = f"{b}@{domain}"
+                if addr not in boxes:
+                    continue
+                r, why = boxes[addr]
                 label = addr if (not private or args.nomes) else f"cliente {i}, caixa {j}"
                 print(f"    {label}: {r} ({why})")
                 if not private:
                     boxes_out.append({"caixa": addr, "resultado": r})
                 if r == REFUSED:
-                    box_failures.append(f"{addr}: caixa recusada pelo servidor ({why})")
+                    box_failures.append(f"{addr}: o teste de recebimento voltou ({why})")
                 elif r == UNKNOWN:
                     box_blind.append(f"{addr}: {why}")
 
-        # Fora da hora do teste das caixas vale o que a última rodada completa viu.
+        # Fora da hora do teste das caixas vale o que o último teste viu.
         boxes_ok = prev.get("caixas_ok", True)
         blind_runs = prev.get("cego", 0)
         if boxes_due:
@@ -411,7 +369,7 @@ def main():
 
         failures = mx_failures + box_failures
         if not boxes_ok and not box_failures:
-            failures.append("caixa recusada na última conferência completa")
+            failures.append("caixa devolveu o último teste de recebimento")
         blind = mx_blind + box_blind
         if failures:
             ok = False
@@ -441,7 +399,7 @@ def main():
         if boxes_due and blind_runs == BLIND_ALERT:
             alerts.append((
                 f"Vigia de e-mail sem enxergar: {name}",
-                f"Há {BLIND_ALERT} rodadas o teste das caixas não consegue uma resposta.\n" + "\n".join(blind[:10]),
+                f"Há {BLIND_ALERT} testes seguidos as caixas ficam sem confirmação.\n" + "\n".join(blind[:10]),
                 True,
             ))
 
@@ -454,11 +412,7 @@ def main():
         print(f"aviso: {title}")
         notify(title, message, bad)
 
-    new_state = {
-        "caixas_em": iso(now) if boxes_due else boxes_at,
-        "modo": ("api" if used_api else "smtp") if boxes_due else state.get("modo", "smtp"),
-        "grupos": new_groups,
-    }
+    new_state = {"caixas_em": iso(now) if boxes_due else boxes_at, "grupos": new_groups}
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     with open(STATE_FILE, "w", encoding="utf-8", newline="\n") as f:
         json.dump(new_state, f, ensure_ascii=False, indent=2)

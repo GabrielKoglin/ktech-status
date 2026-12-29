@@ -1,6 +1,4 @@
 {
-  "helo": "status.ktechai.com.br",
-  "mail_from": "vigia@status.ktechai.com.br",
   "provedores": {
     "titan": ["titan.email"],
     "cloudflare": ["mx.cloudflare.net"]

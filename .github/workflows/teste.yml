@@ -20,7 +20,7 @@ jobs:
           bash -n scripts/check.sh
           python3 -c 'import json; [json.load(open(f, encoding="utf-8")) for f in ("services.json", "email.json")]'
 
-      # Só mostra: não grava estado, não avisa. Os clientes aparecem sem nome (o log é público).
+      # Só o MX: não grava estado, não avisa, não manda e-mail. Os clientes aparecem sem nome (o log é público).
       - name: Vigia de e-mail (só mostra)
         env:
           EMAIL_CLIENTES: ${{ secrets.EMAIL_CLIENTES }}

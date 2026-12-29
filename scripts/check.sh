@@ -3,7 +3,7 @@
 # e atualiza data/status.json e data/history.json.
 # Uso: bash scripts/check.sh   (rodar na raiz do repositório)
 # Variáveis opcionais: PYTHON (interpretador), TIMEOUT (segundos por tentativa), RETRY_WAIT,
-# EMAIL_FORCAR (testa as caixas de e-mail mesmo fora da hora).
+# EMAIL_FORCAR (manda agora o e-mail de teste a cada caixa, sem esperar o teste diário).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
