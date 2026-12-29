@@ -44,38 +44,46 @@ Para testar localmente: `bash scripts/check.sh` (precisa de `curl` e Python 3) e
 
 `scripts/check_email.py` roda dentro do `check.sh` e alimenta dois serviços da página:
 **E-mail KTech** e **E-mail dos clientes** (agregado: nenhum domínio ou endereço de cliente
-aparece na página, no `data/` nem no log). Nenhuma das checagens manda e-mail.
+aparece na página, no `data/` nem no log).
 
-- **MX, a cada rodada:** o MX de cada domínio precisa apontar para o provedor esperado
+- **MX, a cada rodada (5 min):** o MX de cada domínio precisa apontar para o provedor esperado
   (`provedores` em `email.json`). MX ausente ou trocado derruba o serviço na hora.
-- **Caixas:** pergunta ao servidor de e-mail se ele aceita cada destinatário (conversa SMTP até o
-  `RCPT TO`, sem `DATA`). Aceita = existe; recusa (5xx) = apagada ou suspensa, confirmada numa
-  segunda tentativa.
-  - Direto na porta 25, uma vez por hora. Funciona no runner do GitHub para o `notin.com.br`
-    (Cloudflare), quando o runner da vez consegue sair pela porta 25.
-  - **Para o Titan o teste direto não funciona no runner** (testado em 29/12/2026): ou a porta 25
-    não sai, ou o Titan recusa a consulta porque o runner não tem DNS reverso (`550 5.7.25
-    Cannot find your hostname`). O PC, o servidor koglin e a VPS da Hostinger não saem pela
-    porta 25. Por isso, no Actions, a pergunta é feita pela API do QuickEmailVerification
-    (segredo `QEV_API_KEY`), a cada 3 horas por causa da cota grátis; a cada 30 minutos enquanto
-    houver falha. **Sem a chave, as caixas do Titan ficam "indefinido": só o MX é vigiado**, e
-    depois de 3 rodadas o vigia avisa que não está enxergando.
-- Resposta indefinida nunca derruba o serviço (não gera falso alarme).
-- **Aviso** quando um grupo cai ou volta: ntfy (`NTFY_URL`) e e-mail pelo Resend
-  (`RESEND_API_KEY` + `ALERTA_EMAIL`), que não dependem das caixas vigiadas.
+- **Caixas, uma vez por dia:** o vigia manda pelo Resend um e-mail curto de teste para cada caixa
+  (remetente `nao-responda@ktechai.com.br`, assunto `[vigia-ktech] teste diario de recebimento`,
+  cabeçalho `X-Vigia-KTech: teste-diario`) e, de 1 a 5 minutos depois, pergunta à API do Resend
+  o que aconteceu com cada envio (`GET /emails/{id}`, campo `last_event`):
+  - `delivered` = a caixa existe;
+  - `bounced` (ou `suppressed`) = a caixa sumiu: o serviço cai e o aviso sai;
+  - qualquer outra situação (ainda sem confirmação, `failed`, sem chave) = "indefinido": não
+    derruba o serviço; no terceiro teste seguido assim, o vigia avisa que não está enxergando.
+  - Enquanto houver caixa recusada, o teste se repete a cada 3 horas. Para testar na hora:
+    Actions > Checagem > Run workflow, com a opção de testar as caixas marcada.
+- **Por que um e-mail de verdade:** perguntar direto ao servidor (SMTP até o `RCPT TO`, sem
+  enviar nada) não funciona a partir do GitHub. A porta 25 ora não sai do runner, e quando sai o
+  Titan recusa quem não tem DNS reverso (`550 5.7.25 Cannot find your hostname`). Testado em
+  29/12/2026. Serviço externo de verificação foi descartado para não mandar endereços a terceiros.
+- **Aviso** quando um grupo cai ou volta: ntfy (`NTFY_URL`) e e-mail pelo Resend para
+  `ALERTA_EMAIL`, que não dependem das caixas vigiadas.
 
 Segredos do repositório (Settings > Secrets and variables > Actions):
 
 | Segredo | Conteúdo |
 |---|---|
 | `EMAIL_CLIENTES` | lista JSON de clientes, no formato de `dominios` do `email.json`: `[{"dominio":"exemplo.com.br","provedor":"titan","caixas":["contato"]}]` (sem `caixas`, confere só o MX) |
-| `QEV_API_KEY` | chave da API do QuickEmailVerification |
+| `RESEND_API_KEY` | chave do Resend com permissão **Full access**. A chave "Sending access" manda o teste mas não consegue consultar o resultado, e o Resend não tem um escopo intermediário só de leitura |
 | `NTFY_URL` | endereço completo do tópico do ntfy (`https://ntfy.sh/<tópico>`) |
-| `RESEND_API_KEY` | chave do Resend com permissão só de envio |
-| `ALERTA_EMAIL` | endereço que recebe o aviso (fora do domínio vigiado) |
+| `ALERTA_EMAIL` | endereço que recebe o aviso (fora dos domínios vigiados) |
 
-Para ver o resultado por caixa sem gravar nem avisar: `python scripts/check_email.py --mostrar`
-(`--nomes` mostra também os clientes; só no PC). O workflow `Teste` faz isso em todo PR.
+Cuidados:
+
+- Depois de uma devolução, o Resend põe o endereço na lista de supressão e para de enviar para
+  ele. Quando a caixa for recriada, tire o endereço de lá (painel do Resend > Suppressions);
+  senão o vigia continua marcando a caixa como fora.
+- Cada caixa recebe um e-mail por dia. Crie nela um filtro pelo assunto `[vigia-ktech]` (mover
+  para a pasta "Vigia" e marcar como lida); o texto do filtro está no runbook.
+- `python scripts/check_email.py --mostrar` mostra só o MX e não envia nada (é o que o workflow
+  `Teste` roda em todo PR). `--nomes` mostra também os clientes; só no PC.
+
 Caixa nova da KTech: acrescente em `email.json`. O que fazer quando o aviso chegar: runbook no
 cofre, `aprendizados/email-titan-runbook.md`.
 
