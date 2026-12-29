@@ -9,9 +9,10 @@ Duas checagens, nenhuma manda e-mail:
       5xx = recusada (apagada/suspensa). Um endereço que não existe é testado junto, como
       controle: se o servidor aceitar até ele, o resultado do domínio fica "indefinido".
       Uma vez por hora; a cada rodada enquanto houver falha.
-   b) Pelo verificador: os runners do GitHub (e a maioria das redes) fecham a saída na porta 25.
-      Quando a conexão direta não sai e existe a chave QEV_API_KEY, a mesma pergunta é feita
-      pela API do QuickEmailVerification, que faz o RCPT TO a partir dos servidores deles.
+   b) Pelo verificador: nos runners do GitHub a porta 25 ora sai, ora não, e quando sai o Titan
+      recusa a consulta porque o runner não tem DNS reverso (550 5.7.25). Quando o teste direto
+      não dá resposta e existe a chave QEV_API_KEY, a mesma pergunta é feita pela API do
+      QuickEmailVerification, que faz o RCPT TO a partir dos servidores deles.
       A cada 3 horas (cota grátis diária); a cada 30 minutos enquanto houver falha.
 
 Resultado por grupo ("email-ktech", "email-clientes"):
@@ -248,10 +249,11 @@ def check_boxes(addresses, mx_hosts, helo, mail_from):
             return [(a, UNKNOWN, "o servidor aceita qualquer endereço; não dá para conferir") for a in addresses]
         if kind == "sem_dominio":
             return [(a, REFUSED, f"o servidor do MX não reconhece mais o domínio: {reply}") for a in addresses]
-        if kind != "sem_caixa":
-            return [(a, UNKNOWN, f"o servidor recusou a consulta em si; controle: {reply}") for a in addresses]
-        result = {"ok": OK, "sem_caixa": REFUSED, "sem_dominio": REFUSED}
-        return [(a, result.get(answers[a][0], UNKNOWN), answers[a][1]) for a in addresses]
+        if kind == "sem_caixa":
+            result = {"ok": OK, "sem_caixa": REFUSED, "sem_dominio": REFUSED}
+            return [(a, result.get(answers[a][0], UNKNOWN), answers[a][1]) for a in addresses]
+        # O servidor recusou quem pergunta (o Titan exige DNS reverso, que o runner não tem).
+        err = f"o servidor recusou a consulta em si; controle: {reply}"
     key = os.environ.get("QEV_API_KEY", "").strip()
     if not key:
         return [(a, UNKNOWN, err) for a in addresses]
