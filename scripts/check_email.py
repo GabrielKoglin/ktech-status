@@ -148,8 +148,17 @@ def read_rcpt(code, msg):
     return "sem_caixa" if any(g in text for g in gone) else "politica"
 
 
+def reply_text(code, msg, addr):
+    """Resposta do servidor para mostrar no log, sem o endereço nem o domínio consultado."""
+    text = msg.decode("utf-8", "replace") if isinstance(msg, bytes) else str(msg)
+    text = re.sub(r"<[^>]*>", "<...>", " ".join(text.split()))
+    for part in (addr, addr.split("@", 1)[1]):
+        text = re.sub(re.escape(part), "...", text, flags=re.IGNORECASE)
+    return f"{code} {text[:90]}".strip()
+
+
 def smtp_probe(mx_hosts, helo, mail_from, addresses):
-    """Pergunta ao MX se aceita cada endereço. Devolve ({endereço: (classe, código)}, erro)."""
+    """Pergunta ao MX se aceita cada endereço. Devolve ({endereço: (classe, resposta)}, erro)."""
     global port25_closed
     if port25_closed:
         return None, NO_PORT_25
@@ -178,7 +187,7 @@ def smtp_probe(mx_hosts, helo, mail_from, addresses):
             out = {}
             for addr in addresses:
                 code, msg = smtp.rcpt(addr)
-                out[addr] = (read_rcpt(code, msg), code)
+                out[addr] = (read_rcpt(code, msg), reply_text(code, msg, addr))
             try:
                 smtp.rset()
             except (smtplib.SMTPException, OSError):
@@ -234,15 +243,15 @@ def check_boxes(addresses, mx_hosts, helo, mail_from):
     control = f"vigia-nao-existe-{secrets.token_hex(4)}@{domain}"
     answers, err = smtp_probe(mx_hosts, helo, mail_from, addresses + [control])
     if answers is not None:
-        kind, code = answers[control]
+        kind, reply = answers[control]
         if kind == "ok":
             return [(a, UNKNOWN, "o servidor aceita qualquer endereço; não dá para conferir") for a in addresses]
         if kind == "sem_dominio":
-            return [(a, REFUSED, f"o servidor do MX não reconhece mais o domínio (resposta {code})") for a in addresses]
+            return [(a, REFUSED, f"o servidor do MX não reconhece mais o domínio: {reply}") for a in addresses]
         if kind != "sem_caixa":
-            return [(a, UNKNOWN, f"o servidor recusou a consulta em si (resposta {code} ao controle)") for a in addresses]
+            return [(a, UNKNOWN, f"o servidor recusou a consulta em si; controle: {reply}") for a in addresses]
         result = {"ok": OK, "sem_caixa": REFUSED, "sem_dominio": REFUSED}
-        return [(a, result.get(answers[a][0], UNKNOWN), f"resposta {answers[a][1]}") for a in addresses]
+        return [(a, result.get(answers[a][0], UNKNOWN), answers[a][1]) for a in addresses]
     key = os.environ.get("QEV_API_KEY", "").strip()
     if not key:
         return [(a, UNKNOWN, err) for a in addresses]
