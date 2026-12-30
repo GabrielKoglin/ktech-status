@@ -31,6 +31,7 @@ ALERTA_EMAIL, ALERTA_REMETENTE.
 
 import argparse
 import json
+import re
 import os
 import sys
 import time
@@ -145,7 +146,15 @@ def resend(method, url, key, payload=None):
     except urllib.error.HTTPError as e:
         if e.code in (401, 403) and method == "GET":
             return None, NEEDS_FULL_KEY
-        return None, f"Resend respondeu HTTP {e.code}"
+        detail = ""
+        try:
+            body = json.loads(e.read().decode("utf-8", "replace") or "{}")
+            # Só o nome e a mensagem do erro do Resend (nunca levam a chave nem o endereço).
+            detail = ": " + " - ".join(str(body.get(k, "")) for k in ("name", "message") if body.get(k))[:200]
+            detail = re.sub(r"[\w.+-]+@[\w.-]+", "<endereço>", detail)
+        except Exception:
+            pass
+        return None, f"Resend respondeu HTTP {e.code}{detail}"
     except (urllib.error.URLError, OSError, ValueError) as e:
         return None, f"Resend fora: {type(e).__name__}"
 
